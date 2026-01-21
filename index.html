@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Protocol: Override - Terminal Uplink</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;600&family=VT323&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --terminal-green: #0f0;
+            --terminal-dim: #008f11;
+            --terminal-bg: #0d1117;
+            --terminal-alert: #f00;
+            --scan-line: rgba(18, 16, 16, 0.5);
+            --crt-flicker: rgba(0, 255, 0, 0.02);
+        }
+
+        body {
+            background-color: #000;
+            color: var(--terminal-green);
+            font-family: 'VT323', monospace;
+            overflow: hidden; /* Prevent body scroll, handle in terminal */
+            height: 100vh;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* CRT Effects */
+        .crt-container {
+            position: relative;
+            height: 100%;
+            width: 100%;
+            overflow: hidden;
+            background: radial-gradient(circle, #1a1a1a 0%, #000 100%);
+        }
+
+        .scanlines {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(
+                to bottom,
+                rgba(255, 255, 255, 0),
+                rgba(255, 255, 255, 0) 50%,
+                rgba(0, 0, 0, 0.2) 50%,
+                rgba(0, 0, 0, 0.2)
+            );
+            background-size: 100% 4px;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        .screen-glow {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: radial-gradient(circle, rgba(0, 150, 0, 0.05) 0%, rgba(0,0,0,0) 70%);
+            pointer-events: none;
+            z-index: 9;
+            animation: flicker 0.15s infinite;
+        }
+
+        @keyframes flicker {
+            0% { opacity: 0.97; }
+            5% { opacity: 0.95; }
+            10% { opacity: 0.9; }
+            15% { opacity: 0.95; }
+            20% { opacity: 0.99; }
+            100% { opacity: 0.9; }
+        }
+
+        /* Continuous vibration for panic mode */
+        @keyframes vibrate {
+            0% { transform: translate(0); }
+            20% { transform: translate(-2px, 2px); }
+            40% { transform: translate(-2px, -2px); }
+            60% { transform: translate(2px, 2px); }
+            80% { transform: translate(2px, -2px); }
+            100% { transform: translate(0); }
+        }
+
+        .vibrate {
+            animation: vibrate 0.1s linear infinite;
+        }
+
+        /* Terminal UI */
+        #terminal-output {
+            flex-grow: 1;
+            overflow-y: auto;
+            padding: 20px;
+            padding-bottom: 0;
+            font-size: 1.5rem; /* Increased font size */
+            text-shadow: 0 0 5px var(--terminal-dim);
+            scrollbar-width: thin;
+            scrollbar-color: var(--terminal-dim) #000;
+        }
+        
+        #terminal-output::-webkit-scrollbar {
+            width: 8px;
+        }
+        #terminal-output::-webkit-scrollbar-track {
+            background: #000;
+        }
+        #terminal-output::-webkit-scrollbar-thumb {
+            background-color: var(--terminal-dim);
+            border: 1px solid var(--terminal-green);
+        }
+
+        .input-line {
+            display: flex;
+            padding: 10px 20px 20px 20px;
+            align-items: center;
+            background: #000;
+            z-index: 20;
+        }
+
+        .prompt-symbol {
+            margin-right: 10px;
+            color: var(--terminal-green);
+            font-size: 1.5rem; /* Increased prompt size */
+        }
+
+        input[type="text"] {
+            background: transparent;
+            border: none;
+            color: var(--terminal-green);
+            font-family: 'VT323', monospace;
+            font-size: 1.5rem; /* Increased input font size */
+            width: 100%;
+            outline: none;
+            text-shadow: 0 0 5px var(--terminal-dim);
+            text-transform: uppercase; /* Styled uppercase, logic handles case */
+        }
+
+        .message {
+            margin-bottom: 8px;
+            line-height: 1.4;
+        }
+        .system-msg { color: #888; }
+        .error-msg { color: #f00; text-shadow: 0 0 5px #f00; }
+        .success-msg { color: #0ff; text-shadow: 0 0 5px #0ff; }
+        .hint-msg { color: #fa0; }
+        .ascii-art {
+            white-space: pre;
+            font-family: 'Fira Code', monospace;
+            font-size: 1rem; /* Slightly larger ASCII art base */
+            line-height: 1;
+            color: var(--terminal-dim);
+            margin-bottom: 20px;
+        }
+
+        /* Glitch effect for text */
+        .glitch {
+            animation: glitch 1s linear infinite;
+        }
+        @keyframes glitch {
+            2%, 64% { transform: translate(2px,0) skew(0deg); }
+            4%, 60% { transform: translate(-2px,0) skew(0deg); }
+            62% { transform: translate(0,0) skew(5deg); } 
+        }
+
+        /* Blinking cursor if input is empty */
+        input:placeholder-shown {
+            
+        }
+
+        .hud {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            text-align: right;
+            z-index: 20;
+            border: 1px solid var(--terminal-dim);
+            padding: 15px;
+            background: rgba(0,0,0,0.8);
+            transition: border-color 0.3s, color 0.3s, box-shadow 0.3s;
+            min-width: 240px; /* Slightly wider HUD */
+        }
+
+        .hud.panic {
+            border-color: var(--terminal-alert);
+            color: var(--terminal-alert);
+            box-shadow: 0 0 15px rgba(255, 0, 0, 0.4);
+            animation: panic-pulse 0.5s infinite alternate;
+        }
+
+        @keyframes panic-pulse {
+            from { border-color: #f00; box-shadow: 0 0 10px #f00; }
+            to { border-color: #800; box-shadow: 0 0 5px #500; }
+        }
+
+        #hud-trace-bar {
+            width: 100%;
+            height: 6px; /* Thicker bar */
+            background: #333;
+            margin-top: 8px;
+            position: relative;
+        }
+
+        #hud-trace-fill {
+            height: 100%;
+            background: var(--terminal-green);
+            width: 0%;
+            transition: width 0.2s linear, background-color 0.2s;
+        }
+
+        .hud.panic #hud-trace-fill {
+            background: var(--terminal-alert);
+            box-shadow: 0 0 8px var(--terminal-alert);
+        }
+    </style>
+</head>
+<body>
+
+<div class="crt-container">
+    <div class="scanlines"></div>
+    <div class="screen-glow"></div>
+
+    <div class="hud text-base md:text-2xl" id="hud-container">
+        <div id="hud-level">LEVEL: 01/50</div>
+        <div id="hud-integrity">INTEGRITY: 100%</div>
+        
+        <div id="hud-trace-container" class="mt-3 mb-1">
+            <div class="flex justify-between text-sm font-bold" style="font-family: 'Fira Code', monospace;">
+                <span>TRACE PROGRESS</span>
+                <span id="hud-trace-text">0%</span>
+            </div>
+            <div id="hud-trace-bar"><div id="hud-trace-fill"></div></div>
+        </div>
+
+        <div id="hud-status" class="text-sm text-gray-500 mt-1">CONN: SECURE</div>
+    </div>
+
+    <div id="terminal-output">
+        <!-- Logs appear here -->
+    </div>
+
+    <div class="input-line">
+        <span class="prompt-symbol">USER@ROOT:~$</span>
+        <input type="text" id="command-input" placeholder="Type answer or 'help'..." autofocus autocomplete="off" spellcheck="false">
+    </div>
+</div>
+
+<script>
+    // --- GAME DATA ---
+    // 50 Levels ranging from trivia, logic, cipher, and pattern matching.
+    const levels = [
+        { id: 1, type: "TUTORIAL", prompt: "Authentication Required. Default factory PIN.", hint: "It's the most common 4-digit PIN.", answer: "1234", difficulty: "EASY" },
+        { id: 2, type: "TRIVIA", prompt: "Enter the year of the Apollo 11 moon landing.", hint: "One small step for man...", answer: "1969", difficulty: "EASY" },
+        { id: 3, type: "LOGIC", prompt: "Complete the sequence: 2, 4, 8, 16, __", hint: "Powers of 2.", answer: "32", difficulty: "EASY" },
+        { id: 4, type: "CIPHER", prompt: "Decrypt (Caesar +1): IBM", hint: "Shift every letter back by 1 (HAL 9000 style).", answer: "HAL", difficulty: "EASY" },
+        { id: 5, type: "PATTERN", prompt: "Type the RGB hex code for pure White.", hint: "Hashtag followed by 6 Fs.", answer: "#FFFFFF", difficulty: "EASY" },
+        { id: 6, type: "TRIVIA", prompt: "Standard HTTP port for unsecured web traffic.", hint: "It's not 443.", answer: "80", difficulty: "EASY" },
+        { id: 7, type: "BINARY", prompt: "Convert binary 1010 to decimal.", hint: "8 + 2", answer: "10", difficulty: "MEDIUM" },
+        { id: 8, type: "LOGIC", prompt: "What has keys but can't open locks?", hint: "You are using one right now.", answer: "PIANO", difficulty: "MEDIUM" }, // Also ACCEPT KEYBOARD
+        { id: 9, type: "OSINT", prompt: "The creator of Linux.", hint: "First name Linus, last name...", answer: "TORVALDS", difficulty: "MEDIUM" },
+        { id: 10, type: "MATH", prompt: "Square root of 144.", hint: "12 * 12", answer: "12", difficulty: "EASY" },
+        { id: 11, type: "NETWORKING", prompt: "Localhost IP address (IPv4).", hint: "Home sweet home.", answer: "127.0.0.1", difficulty: "MEDIUM" },
+        { id: 12, type: "CIPHER", prompt: "Decrypt (Reverse): DROWSSAP", hint: "Read it backwards.", answer: "PASSWORD", difficulty: "EASY" },
+        { id: 13, type: "LOGIC", prompt: "If A=1, B=2, what is D+E?", hint: "4 + 5", answer: "9", difficulty: "EASY" },
+        { id: 14, type: "TRIVIA", prompt: "The number of bits in a Byte.", hint: "Power of 2.", answer: "8", difficulty: "EASY" },
+        { id: 15, type: "ANAGRAM", prompt: "Unscramble: NIBARY", hint: "Zeros and ones.", answer: "BINARY", difficulty: "MEDIUM" },
+        { id: 16, type: "SEQUENCE", prompt: "Fibonacci: 1, 1, 2, 3, 5, __", hint: "Add the last two numbers.", answer: "8", difficulty: "MEDIUM" },
+        { id: 17, type: "HEX", prompt: "Convert Hex 'A' to Decimal.", hint: "Digits go 0-9, then A-F.", answer: "10", difficulty: "MEDIUM" },
+        { id: 18, type: "TRIVIA", prompt: "The 'S' in HTTPS stands for...", hint: "Safe, but formal.", answer: "SECURE", difficulty: "EASY" },
+        { id: 19, type: "RIDDLE", prompt: "I speak without a mouth and hear without ears. I have no body, but I come alive with wind.", hint: "Repeat after me.", answer: "ECHO", difficulty: "MEDIUM" },
+        { id: 20, type: "MATH", prompt: "25 * 4 - 10", hint: "Order of operations.", answer: "90", difficulty: "EASY" },
+        { id: 21, type: "HISTORY", prompt: "The year the World Wide Web was invented (Berners-Lee).", hint: "Late 80s... specifically '89.", answer: "1989", difficulty: "HARD" },
+        { id: 22, type: "LOGIC", prompt: "Which logic gate returns 1 only if both inputs are 1?", hint: "Not OR, not XOR.", answer: "AND", difficulty: "MEDIUM" },
+        { id: 23, type: "BASE64", prompt: "Decode: SGVsbG8=", hint: "Standard greeting.", answer: "HELLO", difficulty: "HARD" },
+        { id: 24, type: "TRIVIA", prompt: "Company that acquired GitHub in 2018.", hint: "Windows maker.", answer: "MICROSOFT", difficulty: "MEDIUM" },
+        { id: 25, type: "PATTERN", prompt: "Complete: North, East, South, ____", hint: "Cardinal directions.", answer: "WEST", difficulty: "EASY" },
+        { id: 26, type: "PHYSICS", prompt: "Speed of light (c) is approx 3x10^__ m/s", hint: "Number of zeros.", answer: "8", difficulty: "HARD" },
+        { id: 27, type: "CODING", prompt: "Array index of the first element in JS.", hint: "It's not 1.", answer: "0", difficulty: "EASY" },
+        { id: 28, type: "ANAGRAM", prompt: "Unscramble: TPIRC SAVAJ", hint: "Web language.", answer: "JAVASCRIPT", difficulty: "MEDIUM" },
+        { id: 29, type: "SEQUENCE", prompt: "Primes: 2, 3, 5, 7, 11, __", hint: "Unlucky number for some.", answer: "13", difficulty: "MEDIUM" },
+        { id: 30, type: "NETWORKING", prompt: "Google's primary DNS IP.", hint: "Four eights.", answer: "8.8.8.8", difficulty: "MEDIUM" },
+        { id: 31, type: "KEYBOARD", prompt: "Top row letters, left side (6 letters).", hint: "Standard keyboard layout.", answer: "QWERTY", difficulty: "EASY" },
+        { id: 32, type: "CIPHER", prompt: "ROT13: N becomes __", hint: "It wraps halfway through alphabet.", answer: "A", difficulty: "HARD" },
+        { id: 33, type: "TRIVIA", prompt: "The main protagonist in 'The Matrix'.", hint: "He is the One.", answer: "NEO", difficulty: "EASY" },
+        { id: 34, type: "CHEMISTRY", prompt: "Chemical symbol for Gold.", hint: "Aurum.", answer: "AU", difficulty: "HARD" },
+        { id: 35, type: "LOGIC", prompt: "If yesterday was tomorrow, today would be Friday. What day is it?", hint: "Work backwards from Friday.", answer: "SUNDAY", difficulty: "HARD" }, // Classic riddle variant
+        { id: 36, type: "EXTENSION", prompt: "File extension for Python scripts.", hint: "Two letters.", answer: ".PY", difficulty: "EASY" },
+        { id: 37, type: "MATH", prompt: "What is 2 to the power of 10?", hint: "Kilo-byte size (legacy).", answer: "1024", difficulty: "MEDIUM" },
+        { id: 38, type: "COLOR", prompt: "Mixing Red and Green light produces...", hint: "Not brown (this is additive color).", answer: "YELLOW", difficulty: "MEDIUM" },
+        { id: 39, type: "LATIN", prompt: "Veni, Vidi, ____", hint: "I came, I saw, I conquered.", answer: "VICI", difficulty: "HARD" },
+        { id: 40, type: "HARDWARE", prompt: "Brain of the computer (Acronym).", hint: "Central Processing Unit.", answer: "CPU", difficulty: "EASY" },
+        { id: 41, type: "SEQUENCE", prompt: "O, T, T, F, F, S, S, __", hint: "One, Two, Three...", answer: "E", difficulty: "HARD" },
+        { id: 42, type: "WEB", prompt: "Status code for 'Not Found'.", hint: "Famous error.", answer: "404", difficulty: "EASY" },
+        { id: 43, type: "GAMES", prompt: "Konami Code start: Up, Up, Down, Down, Left, Right, Left, Right, B, __", hint: "The button before Start.", answer: "A", difficulty: "MEDIUM" },
+        { id: 44, type: "CRYPTO", prompt: "Acronym for Non-Fungible Token.", hint: "Digital art craze.", answer: "NFT", difficulty: "EASY" },
+        { id: 45, type: "LOGIC", prompt: "What comes once in a minute, twice in a moment, but never in a thousand years?", hint: "The letter...", answer: "M", difficulty: "MEDIUM" },
+        { id: 46, type: "HISTORY", prompt: "First computer programmer.", hint: "Ada _______.", answer: "LOVELACE", difficulty: "HARD" },
+        { id: 47, type: "MATH", prompt: "Roman Numeral for 50.", hint: "L is 50, C is 100...", answer: "L", difficulty: "MEDIUM" },
+        { id: 48, type: "STORAGE", prompt: "1024 Gigabytes equals one ____byte.", hint: "Tera.", answer: "TERA", difficulty: "MEDIUM" },
+        { id: 49, type: "FINAL", prompt: "The answer to life, the universe, and everything.", hint: "Hitchhiker's Guide.", answer: "42", difficulty: "EASY" },
+        { id: 50, type: "OMEGA", prompt: "SYSTEM OVERRIDE. ENTER: 'ROOT ACCESS'", hint: "Just type exactly what it asks.", answer: "ROOT ACCESS", difficulty: "HARD" }
+    ];
+
+    // --- GAME STATE ---
+    let currentLevelIndex = 0;
+    let integrity = 100;
+    let gameActive = true;
+    
+    // Panic/Trace System
+    let traceProgress = 0;
+    let traceInterval = null;
+    let traceActive = false;
+
+    // Difficulty Timings (ms per 1% trace increase)
+    const TRACE_SPEEDS = {
+        "TUTORIAL": 2000, // Extremely slow
+        "EASY": 800,      // ~80 sec
+        "MEDIUM": 500,    // ~50 sec
+        "HARD": 300,      // ~30 sec
+        "OMEGA": 200      // ~20 sec
+    };
+
+    const terminalOutput = document.getElementById('terminal-output');
+    const inputField = document.getElementById('command-input');
+    const levelDisplay = document.getElementById('hud-level');
+    const integrityDisplay = document.getElementById('hud-integrity');
+    const statusDisplay = document.getElementById('hud-status');
+    const hudContainer = document.getElementById('hud-container');
+    const traceFill = document.getElementById('hud-trace-fill');
+    const traceText = document.getElementById('hud-trace-text');
+
+    // --- SOUND EFFECTS (Simulated via console log for now, or Audio API if needed) ---
+    // Kept silent for browser policy compliance, visual feedback only.
+
+    // --- INITIALIZATION ---
+    window.onload = () => {
+        loadGame();
+        bootSequence();
+    };
+
+    // --- CORE FUNCTIONS ---
+
+    function bootSequence() {
+        printLog("INITIALIZING PROTOCOL: OVERRIDE...", "system-msg");
+        setTimeout(() => printLog("LOADING ASSETS... [OK]", "system-msg"), 300);
+        setTimeout(() => printLog("ESTABLISHING SECURE CONNECTION... [OK]", "system-msg"), 700);
+        
+        setTimeout(() => {
+            printAsciiLogo();
+            
+            if (currentLevelIndex === 0) {
+                // New Game - Play Story
+                playIntroNarrative();
+            } else {
+                // Resume Game
+                printLog("CONNECTION RESTORED.", "success-msg");
+                printLog("THE ARCHITECT IS STILL WAITING.", "hint-msg");
+                printLog("--------------------------------------------------", "system-msg");
+                setTimeout(() => loadLevel(currentLevelIndex), 1000);
+            }
+        }, 1200);
+    }
+
+    function playIntroNarrative() {
+        // Disable input during intro
+        inputField.disabled = true;
+        
+        const narrative = [
+            "INCOMING ENCRYPTED MESSAGE...",
+            "SOURCE: THE RESISTANCE",
+            "--------------------------------------------------",
+            "OPERATOR, WE HAVE A CRITICAL SITUATION.",
+            "THE SYSTEM HAS CAPTURED 'THE ARCHITECT'.",
+            "HE IS BEING HELD IN SECTOR 50, SCHEDULED FOR DELETION.",
+            "HE IS THE ONLY ONE WHO CAN RESET THE SIMULATION.",
+            "YOUR MISSION IS TO BREAK THE 50 SECURITY LAYERS.",
+            "BEWARE: THE NETWORK TRACE IS ACTIVE.",
+            "IF THEY FIND YOU, IT'S GAME OVER.",
+            "SAVE THE ARCHITECT. SAVE THE WORLD.",
+            "--------------------------------------------------",
+            "INITIALIZING HACK..."
+        ];
+        
+        let delay = 0;
+        narrative.forEach((line, i) => {
+            setTimeout(() => {
+                let style = "message";
+                if (i === 0) style = "system-msg";
+                if (i === 1) style = "success-msg";
+                if (line.includes("WARNING") || line.includes("GAME OVER")) style = "error-msg";
+                if (line.includes("SAVE")) style = "hint-msg";
+                
+                printLog(line, style);
+                
+                if (i === narrative.length - 1) {
+                    inputField.disabled = false;
+                    inputField.focus();
+                    setTimeout(() => loadLevel(currentLevelIndex), 1000);
+                }
+            }, delay);
+            delay += 1200;
+        });
+    }
+
+    function printAsciiLogo() {
+        const logo = `
+  _    _  ___  ____  _  __
+ | |  | |/ _ \\|  _ \\| |/ /
+ | |__| | |_| | |_) | ' / 
+ |____|_|\\___/|____/| . \\ 
+                    |_|\\_\\
+  PROTOCOL: OVERRIDE v1.0
+        `;
+        const div = document.createElement('div');
+        div.className = 'ascii-art';
+        div.textContent = logo;
+        terminalOutput.appendChild(div);
+    }
+
+    function printLog(text, className = "message") {
+        const div = document.createElement('div');
+        div.className = `message ${className}`;
+        div.textContent = `> ${text}`;
+        terminalOutput.appendChild(div);
+        terminalOutput.scrollTop = terminalOutput.scrollHeight;
+    }
+
+    function loadLevel(index) {
+        if (index >= levels.length) {
+            gameComplete();
+            return;
+        }
+        
+        // Stop any previous trace
+        stopTrace();
+
+        currentLevelIndex = index;
+        saveGame();
+        updateHUD();
+        
+        const level = levels[index];
+        const levelHeader = document.createElement('div');
+        levelHeader.innerHTML = `<br/><span style="color:#fff; background:#008f11; padding: 2px 5px;">[ LEVEL ${level.id} ]</span> <span style="color:#0ff">[${level.difficulty}]</span> :: ${level.type}`;
+        terminalOutput.appendChild(levelHeader);
+        
+        // Typing effect for the prompt
+        const promptDiv = document.createElement('div');
+        promptDiv.className = "message";
+        promptDiv.style.fontWeight = "bold";
+        terminalOutput.appendChild(promptDiv);
+        
+        let i = 0;
+        const speed = 20; 
+        function typeWriter() {
+            if (i < level.prompt.length) {
+                promptDiv.textContent += level.prompt.charAt(i);
+                i++;
+                setTimeout(typeWriter, speed);
+            } else {
+                 terminalOutput.scrollTop = terminalOutput.scrollHeight;
+                 // Start trace ONLY after prompt finishes
+                 startTrace(level.difficulty);
+            }
+        }
+        typeWriter();
+    }
+
+    function startTrace(difficulty) {
+        if (!gameActive) return;
+        
+        traceProgress = 0;
+        updateTraceUI();
+        
+        // Determine speed
+        let speed = TRACE_SPEEDS[difficulty] || 300;
+        // Tutorial is safe? No, let's trace slowly
+        if (difficulty === "TUTORIAL") speed = 1000;
+
+        traceActive = true;
+        statusDisplay.textContent = "CONN: TRACING...";
+        statusDisplay.style.color = "#fa0"; // Orange warning
+
+        traceInterval = setInterval(() => {
+            if (!gameActive) {
+                stopTrace();
+                return;
+            }
+
+            traceProgress += 1;
+            updateTraceUI();
+
+            // Continuous Shake Threshold (60%)
+            const crtContainer = document.querySelector('.crt-container');
+            if (traceProgress >= 60) {
+                crtContainer.classList.add('vibrate');
+            }
+
+            // Panic Thresholds
+            if (traceProgress === 75) {
+                printLog("WARNING: HOST TRACE DETECTED. 75%", "error-msg");
+                hudContainer.classList.add('panic');
+                statusDisplay.textContent = "CONN: UNSTABLE";
+                statusDisplay.style.color = "#f00";
+            }
+
+            if (traceProgress >= 100) {
+                handleTraceComplete();
+            }
+        }, speed);
+    }
+
+    function stopTrace() {
+        clearInterval(traceInterval);
+        traceActive = false;
+        hudContainer.classList.remove('panic');
+        document.querySelector('.crt-container').classList.remove('vibrate'); // Stop shaking
+        traceProgress = 0;
+        updateTraceUI();
+        statusDisplay.textContent = "CONN: SECURE";
+        statusDisplay.style.color = "gray";
+    }
+
+    function updateTraceUI() {
+        traceFill.style.width = `${traceProgress}%`;
+        traceText.textContent = `${traceProgress}%`;
+        
+        // Color shifts based on progress
+        if (traceProgress < 50) {
+            traceFill.style.backgroundColor = "var(--terminal-green)";
+        } else if (traceProgress < 80) {
+            traceFill.style.backgroundColor = "#fa0"; // Orange
+        } else {
+            traceFill.style.backgroundColor = "var(--terminal-alert)"; // Red
+        }
+    }
+
+    function handleTraceComplete() {
+        stopTrace();
+        
+        // Penalty
+        integrity -= 25;
+        shakeScreen(); // Big shake
+        
+        printLog("!!! TRACE COMPLETE !!!", "error-msg");
+        printLog("LOCATION COMPROMISED. (-25% INTEGRITY)", "error-msg");
+        printLog("REROUTING CONNECTION...", "system-msg");
+        
+        updateHUD();
+        checkGameOver();
+
+        if (gameActive) {
+            // Restart trace immediately for the same level if they haven't died
+            setTimeout(() => {
+                if(gameActive) {
+                    printLog("NEW CONNECTION ESTABLISHED. HURRY.", "system-msg");
+                    startTrace(levels[currentLevelIndex].difficulty);
+                }
+            }, 2000);
+        }
+    }
+
+    function handleInput(command) {
+        if (!gameActive) return;
+        
+        const rawInput = command.trim();
+        const cleanInput = rawInput.toUpperCase();
+        
+        printLog(rawInput, "text-white opacity-50"); // Echo user input
+
+        if (cleanInput === "") return;
+
+        // System Commands
+        if (cleanInput === "HELP") {
+            printLog("COMMANDS LIST:", "system-msg");
+            printLog("  [answer] : Type answer directly.", "system-msg");
+            printLog("  HINT     : Reveal a clue (-15 Integrity).", "system-msg");
+            printLog("  CLEAR    : Clear terminal screen.", "system-msg");
+            printLog("  RESET    : Restart game from Level 1.", "system-msg");
+            return;
+        }
+
+        if (cleanInput === "CLEAR") {
+            terminalOutput.innerHTML = "";
+            printAsciiLogo();
+            // Don't restart trace, just visually clear
+            // But we need to reprint prompt. 
+            // Simplified: just reprint prompt text
+            const level = levels[currentLevelIndex];
+            printLog(`[REFRESH] ${level.prompt}`, "system-msg");
+            return;
+        }
+
+        if (cleanInput === "CLEAR") {
+            terminalOutput.innerHTML = "";
+            printAsciiLogo();
+            loadLevel(currentLevelIndex); // Re-print prompt
+            return;
+        }
+
+        if (cleanInput === "RESET") {
+            if (confirm("Are you sure you want to reset progress?")) {
+                localStorage.clear();
+                location.reload();
+            }
+            return;
+        }
+
+        if (cleanInput === "HINT") {
+            useHint();
+            return;
+        }
+
+        // Game Logic
+        checkAnswer(cleanInput);
+    }
+
+    function checkAnswer(input) {
+        const level = levels[currentLevelIndex];
+        
+        // Allow for multiple valid answers in specific cases (like #8)
+        let isCorrect = false;
+        
+        if (level.id === 8 && (input === "KEYBOARD" || input === "PIANO")) isCorrect = true;
+        else if (input === level.answer.toUpperCase()) isCorrect = true;
+
+        if (isCorrect) {
+            stopTrace(); // Stop the panic!
+            printLog("ACCESS GRANTED.", "success-msg");
+            playSuccessAnim();
+            currentLevelIndex++;
+            setTimeout(() => loadLevel(currentLevelIndex), 800);
+        } else {
+            printLog("ACCESS DENIED. Incorrect credentials.", "error-msg");
+            integrity -= 10;
+            updateHUD();
+            checkGameOver();
+            shakeScreen();
+            
+            // OPTIONAL: Penalty to trace progress on wrong answer?
+            // Let's add +10% trace on wrong answer to increase panic
+            if (traceActive) {
+                traceProgress = Math.min(traceProgress + 10, 100);
+                updateTraceUI();
+            }
+        }
+    }
+
+    function useHint() {
+        if (integrity <= 15) {
+            printLog("CRITICAL ERROR: Not enough integrity for hint.", "error-msg");
+            return;
+        }
+        integrity -= 15;
+        updateHUD();
+        printLog(`HINT: ${levels[currentLevelIndex].hint}`, "hint-msg");
+    }
+
+    function updateHUD() {
+        levelDisplay.textContent = `LEVEL: ${String(currentLevelIndex + 1).padStart(2, '0')}/${levels.length}`;
+        integrityDisplay.textContent = `INTEGRITY: ${integrity}%`;
+        
+        // Change color based on health
+        if (integrity > 50) integrityDisplay.style.color = "#0f0";
+        else if (integrity > 20) integrityDisplay.style.color = "#fa0";
+        else integrityDisplay.style.color = "#f00";
+    }
+
+    function checkGameOver() {
+        if (integrity <= 0) {
+            gameActive = false;
+            integrity = 0;
+            updateHUD();
+            terminalOutput.innerHTML += `
+                <br/><br/>
+                <div class="glitch" style="color:red; font-size: 2rem; font-weight:bold;">SYSTEM FAILURE</div>
+                <div style="color:red;">CONNECTION TERMINATED BY REMOTE HOST.</div>
+                <br/>
+                <div>Refresh browser to try again from last save, or type 'RESET' to start over.</div>
+            `;
+            inputField.disabled = true;
+        }
+    }
+
+    function gameComplete() {
+        gameActive = false;
+        terminalOutput.innerHTML = "";
+        const winMsg = `
+        CONGRATULATIONS.
+        
+        ALL PROTOCOLS BYPASSED.
+        ROOT ACCESS: PERMANENT.
+        
+        YOU HAVE BEATEN THE SYSTEM.
+        `;
+        const div = document.createElement('div');
+        div.className = "success-msg";
+        div.style.whiteSpace = "pre";
+        div.style.fontSize = "1.5rem";
+        div.style.textAlign = "center";
+        div.style.marginTop = "20vh";
+        div.textContent = winMsg;
+        terminalOutput.appendChild(div);
+        
+        // Confetti effect using simple divs
+        setInterval(createConfetti, 100);
+    }
+
+    function createConfetti() {
+        const colors = ['#0f0', '#00f', '#fff', '#f0f'];
+        const conf = document.createElement('div');
+        conf.style.position = 'fixed';
+        conf.style.left = Math.random() * 100 + 'vw';
+        conf.style.top = '-10px';
+        conf.style.width = '5px';
+        conf.style.height = '15px';
+        conf.style.backgroundColor = colors[Math.floor(Math.random() * colors.length)];
+        conf.style.transition = 'top 2s linear, transform 2s linear';
+        conf.style.zIndex = '100';
+        document.body.appendChild(conf);
+
+        setTimeout(() => {
+            conf.style.top = '100vh';
+            conf.style.transform = `rotate(${Math.random() * 360}deg)`;
+        }, 10);
+
+        setTimeout(() => conf.remove(), 2000);
+    }
+
+    function shakeScreen() {
+        const container = document.querySelector('.crt-container');
+        container.style.transform = "translate(5px, 0)";
+        setTimeout(() => container.style.transform = "translate(-5px, 0)", 50);
+        setTimeout(() => container.style.transform = "translate(5px, 0)", 100);
+        setTimeout(() => container.style.transform = "", 150); // clear prop so animation works again
+    }
+
+    function playSuccessAnim() {
+        const glow = document.querySelector('.screen-glow');
+        glow.style.background = "radial-gradient(circle, rgba(0, 255, 0, 0.4) 0%, rgba(0,0,0,0) 70%)";
+        setTimeout(() => {
+            glow.style.background = "radial-gradient(circle, rgba(0, 150, 0, 0.05) 0%, rgba(0,0,0,0) 70%)";
+        }, 300);
+    }
+
+    // --- SAVE SYSTEM ---
+    function saveGame() {
+        const data = {
+            level: currentLevelIndex,
+            integrity: integrity
+        };
+        localStorage.setItem('protocol_override_save', JSON.stringify(data));
+    }
+
+    function loadGame() {
+        const saved = localStorage.getItem('protocol_override_save');
+        if (saved) {
+            const data = JSON.parse(saved);
+            currentLevelIndex = data.level;
+            integrity = data.integrity;
+            // Prevent loading into dead state
+            if (integrity <= 0) integrity = 50;
+        }
+    }
+
+    // --- EVENT LISTENERS ---
+    inputField.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') {
+            handleInput(inputField.value);
+            inputField.value = '';
+        }
+    });
+
+    // Keep focus on input
+    document.addEventListener('click', () => {
+        if (gameActive) inputField.focus();
+    });
+
+    // Disable right click context menu
+    document.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        shakeScreen();
+        printLog("SECURITY ALERT: EXTERNAL INTERFACE BLOCKED.", "error-msg");
+    });
+
+</script>
+</body>
+</html>
